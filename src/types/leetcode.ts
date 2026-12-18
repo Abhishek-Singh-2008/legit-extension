@@ -18,6 +18,7 @@ export interface LeetCodeSubmission {
   code: string;
   submittedAt: string; // ISO 8601
   submissionHash?: string; // SHA-256 of code, for deduplication
+  topicTags?: string[]; // LeetCode topic tag slugs, e.g. ["array", "hash-table"]
 }
 
 export type SubmissionStatus =

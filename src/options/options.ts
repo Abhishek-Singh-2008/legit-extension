@@ -78,7 +78,7 @@ async function loadAndRender(): Promise<void> {
 
 function populateForm(s: Partial<ExtensionSettings>): void {
   ($<HTMLInputElement>("basedir-input")).value = s.baseDirectory ?? "algorithms";
-  ($<HTMLSelectElement>("folder-format")).value = s.folderFormat ?? "{slug}";
+  ($<HTMLSelectElement>("folder-format")).value = s.folderFormat ?? "{topic}/{slug}";
   ($<HTMLInputElement>("commit-format")).value =
     s.commitMessageFormat ?? "feat: add {title} solution";
   ($<HTMLInputElement>("auto-sync")).checked = s.autoSync ?? true;
@@ -423,6 +423,10 @@ function bindEvents(): void {
   $<HTMLInputElement>("ai-enabled-toggle").addEventListener("change", (e) => {
     const enabled = (e.target as HTMLInputElement).checked;
     toggleAiContainer(enabled);
+    // Analysis is written into README.md — it does nothing with README generation off
+    if (enabled) {
+      ($<HTMLInputElement>("gen-readme")).checked = true;
+    }
   });
 
   // AI Provider Select
@@ -844,6 +848,10 @@ async function handleTestAi(): Promise<void> {
         : "Connection successful ✓";
       statusEl.className = "ai-test-status ai-test-status--success";
 
+      // Persist the working AI config right away — previously a passing test
+      // was easy to mistake for "saved", and sync then ran without AI.
+      await saveGeneralSettings();
+
       // If user had left model empty, update dropdown to show working models list
       if (!model && apiKey) {
         fetchAndPopulateAiModels(provider, apiKey, activeModel, customEndpoint);
@@ -1050,9 +1058,11 @@ async function saveGeneralSettings(): Promise<void> {
     notifications: ($<HTMLInputElement>("notifications")).checked,
     aiEnabled: ($<HTMLInputElement>("ai-enabled-toggle")).checked,
     aiProvider: ($<HTMLSelectElement>("ai-provider-select")).value as AIProvider,
-    aiApiKey: aiApiKeyInput || undefined,
-    aiModel: aiModelInput || undefined,
-    aiCustomEndpoint: aiEndpointInput || undefined,
+    // Use "" (not undefined) so clearing a field really clears it —
+    // undefined keys are dropped by message serialization and the old value would stay.
+    aiApiKey: aiApiKeyInput,
+    aiModel: aiModelInput,
+    aiCustomEndpoint: aiEndpointInput,
   };
 
   try {

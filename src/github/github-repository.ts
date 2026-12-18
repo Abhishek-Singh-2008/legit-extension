@@ -3,6 +3,7 @@
 import type { FolderFormat } from "@/types/settings";
 import type { LeetCodeSubmission } from "@/types/leetcode";
 import { languageToExtension } from "@/utils/slugify";
+import { resolveTopicFolder } from "@/utils/topic";
 
 export interface FilePaths {
   solutionPath: string;
@@ -17,7 +18,7 @@ export interface FilePaths {
  * // → { solutionPath: "algorithms/two-sum/solution.py", readmePath: "algorithms/two-sum/README.md" }
  */
 export function getFilePaths(
-  submission: Pick<LeetCodeSubmission, "slug" | "language" | "difficulty">,
+  submission: Pick<LeetCodeSubmission, "slug" | "language" | "difficulty" | "topicTags">,
   baseDirectory: string,
   folderFormat: FolderFormat,
   version?: number
@@ -26,6 +27,9 @@ export function getFilePaths(
 
   let folder: string;
   switch (folderFormat) {
+    case "{topic}/{slug}":
+      folder = `${resolveTopicFolder(submission.topicTags)}/${submission.slug}`;
+      break;
     case "{difficulty}/{slug}":
       folder = `${submission.difficulty.toLowerCase()}/${submission.slug}`;
       break;

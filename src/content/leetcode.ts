@@ -10,7 +10,7 @@ import { logger } from "@/utils/logger";
 import { slugFromUrl } from "@/utils/slugify";
 import { getCurrentProblem } from "@/content/problem-detector";
 import { watchSubmissionResult } from "@/content/submission-detector";
-import { fetchAcceptedCode, fetchQuestionDifficulty } from "@/content/leetcode-api";
+import { fetchAcceptedCode, fetchQuestionDifficulty, fetchQuestionMeta } from "@/content/leetcode-api";
 import { MonacoCodeExtractor, getCurrentLanguage, extractCodeSafely } from "@/content/code-extractor";
 import type { LeetCodeProblem, LeetCodeSubmission, SubmissionStatus } from "@/types/leetcode";
 
@@ -124,11 +124,13 @@ watchSubmissionResult({
         return;
       }
 
-      // Ensure accurate difficulty
-      if (problem.difficulty === "Unknown") {
-        const gqlDiff = await fetchQuestionDifficulty(problem.slug);
-        if (gqlDiff) problem.difficulty = gqlDiff;
+      // Topic tags (for section-wise folders) + accurate difficulty
+      const meta = await fetchQuestionMeta(problem.slug);
+      if (problem.difficulty === "Unknown" && meta?.difficulty) {
+        problem.difficulty = meta.difficulty;
       }
+      const topicTags = meta?.topicTags ?? [];
+      logger.info(`[LCSync] Topic tags: ${topicTags.join(", ") || "(none)"}`);
 
       logger.info(`[LCSync] Accepted: ${problem.title} (${problem.difficulty})`);
       
@@ -199,6 +201,7 @@ watchSubmissionResult({
         language,
         code,
         submittedAt: new Date().toISOString(),
+        topicTags,
       };
 
       chrome.runtime
