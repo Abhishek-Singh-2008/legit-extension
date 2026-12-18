@@ -93,7 +93,7 @@ export async function pushSubmissionToGitHub(
   const repo = `${owner}/${name}`;
   const client = new GitHubApiClientImpl(token);
   const baseDir = settings.baseDirectory ?? "algorithms";
-  const folderFormat = settings.folderFormat ?? "{slug}";
+  const folderFormat = settings.folderFormat ?? "{topic}/{slug}";
   const normalizedNewCode = normalizeCode(submission.code);
 
   // ── Multi-Approach / Versioning Resolution ──────────────────────────────────

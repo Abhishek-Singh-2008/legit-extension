@@ -1,5 +1,6 @@
 import type { LeetCodeSubmission } from "@/types/leetcode";
 import type { AIAnalysisResult } from "@/types/settings";
+import { slugToTitle } from "@/utils/slugify";
 
 export interface ReadmeOptions {
   filename?: string;
@@ -112,7 +113,11 @@ export function generateReadme(
   );
 
   const diffBadge = getDifficultyBadge(submission.difficulty);
-  const header = `# ${submission.title}\n\n**Difficulty:** ${diffBadge}  \n**LeetCode Link:** [${submission.title}](${submission.url})\n\n---\n\n## Solutions\n`;
+  const topicsLine =
+    submission.topicTags && submission.topicTags.length > 0
+      ? `**Topics:** ${submission.topicTags.map((t) => `\`${slugToTitle(t)}\``).join(" ")}  \n`
+      : "";
+  const header = `# ${submission.title}\n\n**Difficulty:** ${diffBadge}  \n${topicsLine}**LeetCode Link:** [${submission.title}](${submission.url})\n\n---\n\n## Solutions\n`;
 
   if (!existing || existing.length === 0) {
     return `${header}\n${currentSection}\n`;

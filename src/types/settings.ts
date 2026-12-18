@@ -46,7 +46,11 @@ export interface AIAnalysisResult {
   error?: string;
 }
 
-export type FolderFormat = "{slug}" | "{difficulty}/{slug}" | "{slug}/{language}";
+export type FolderFormat =
+  | "{topic}/{slug}"
+  | "{slug}"
+  | "{difficulty}/{slug}"
+  | "{slug}/{language}";
 
 /**
  * Typed status for each sync attempt — enables rich UI rendering.
@@ -102,7 +106,7 @@ export interface SyncStats {
 // Sensible defaults shipped with the extension
 export const DEFAULT_SETTINGS: ExtensionSettings = {
   baseDirectory: "algorithms",
-  folderFormat: "{slug}",
+  folderFormat: "{topic}/{slug}",
   autoSync: true,
   generateReadme: true,
   notifications: true,

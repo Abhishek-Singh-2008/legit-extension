@@ -186,15 +186,11 @@ export async function fetchLatestAcceptedSubmission(
   }
 
   // Step 2: Find the matching submission for this problem slug
+  // Never fall back to a submission of a DIFFERENT problem — that would push
+  // another problem's code under this problem's folder.
   const match = recentSubmissions.find((s) => s.titleSlug === slug);
   if (!match) {
     logger.warn(`[LeetCodeAPI] No recent accepted submission found for slug: ${slug}`);
-    // Fallback: try the first submission regardless of slug (in case just submitted)
-    if (recentSubmissions.length > 0) {
-      logger.info("[LeetCodeAPI] Using most recent submission as fallback.");
-      const fallback = recentSubmissions[0];
-      return fetchSubmissionDetail(fallback.id, fallback.lang);
-    }
     return null;
   }
 
@@ -263,7 +259,13 @@ export async function fetchAcceptedCode(
   await new Promise((res) => setTimeout(res, 1500));
 
   let detail = await fetchLatestAcceptedSubmission(slug, username);
-  
+
+  // The accepted list can lag a moment behind the verdict — retry once
+  if (!detail) {
+    await new Promise((res) => setTimeout(res, 2000));
+    detail = await fetchLatestAcceptedSubmission(slug, username);
+  }
+
   // If the returned submission matches the stale ID from prior submission, wait and retry once
   if (detail && staleSubmissionId && detail.submissionId === staleSubmissionId) {
     logger.info("[LeetCodeAPI] Latest submission matched stale ID, waiting 2s for backend propagation...");
@@ -282,14 +284,45 @@ export async function fetchAcceptedCode(
   return { code: detail.code, language: detail.language };
 }
 
-const QUESTION_DIFFICULTY_QUERY = `
-  query questionTitle($titleSlug: String!) {
+const QUESTION_META_QUERY = `
+  query questionMeta($titleSlug: String!) {
     question(titleSlug: $titleSlug) {
       difficulty
       title
+      topicTags {
+        name
+        slug
+      }
     }
   }
 `;
+
+export interface QuestionMeta {
+  difficulty: import("@/types/leetcode").Difficulty | null;
+  topicTags: string[]; // tag slugs, e.g. ["array", "hash-table"]
+}
+
+/**
+ * Fetches official difficulty and topic tags from LeetCode GraphQL API.
+ * Returns null if the request fails.
+ */
+export async function fetchQuestionMeta(slug: string): Promise<QuestionMeta | null> {
+  try {
+    const data = await graphql<{
+      question?: {
+        difficulty?: import("@/types/leetcode").Difficulty;
+        topicTags?: Array<{ name: string; slug: string }>;
+      };
+    }>(QUESTION_META_QUERY, { titleSlug: slug });
+    return {
+      difficulty: data.question?.difficulty ?? null,
+      topicTags: (data.question?.topicTags ?? []).map((t) => t.slug || t.name).filter(Boolean),
+    };
+  } catch (err) {
+    logger.debug(`[LeetCodeAPI] Could not fetch question metadata via GraphQL:`, err);
+    return null;
+  }
+}
 
 /**
  * Fetches accurate official difficulty directly from LeetCode GraphQL API.
@@ -297,13 +330,5 @@ const QUESTION_DIFFICULTY_QUERY = `
 export async function fetchQuestionDifficulty(
   slug: string
 ): Promise<import("@/types/leetcode").Difficulty | null> {
-  try {
-    const data = await graphql<{
-      question?: { difficulty?: import("@/types/leetcode").Difficulty; title?: string };
-    }>(QUESTION_DIFFICULTY_QUERY, { titleSlug: slug });
-    return data.question?.difficulty ?? null;
-  } catch (err) {
-    logger.debug(`[LeetCodeAPI] Could not fetch difficulty via GraphQL:`, err);
-    return null;
-  }
+  return (await fetchQuestionMeta(slug))?.difficulty ?? null;
 }

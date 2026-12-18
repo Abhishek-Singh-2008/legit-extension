@@ -23,7 +23,7 @@ export interface TestAiConnectionParams {
 }
 
 export const DEFAULT_AI_MODELS: Record<AIProvider, string> = {
-  gemini: "gemini-2.0-flash",
+  gemini: "gemini-flash-lite-latest",
   groq: "llama-3.3-70b-versatile",
   openai: "gpt-4o-mini",
   anthropic: "claude-3-5-haiku-latest",
@@ -87,14 +87,14 @@ export async function setPersistentWorkingModel(provider: AIProvider, model: str
 export function getDefaultModelsForProvider(provider: AIProvider): string[] {
   switch (provider) {
     case "gemini":
+      // Gemini 1.x/2.x models return 404 "no longer available to new users".
+      // Flash-lite models answer this task in ~1-2s; full flash models can be slow.
       return [
-        "gemini-2.0-flash",
-        "gemini-1.5-flash-latest",
-        "gemini-1.5-flash-002",
-        "gemini-1.5-flash-001",
-        "gemini-1.5-flash",
-        "gemini-2.5-flash",
-        "gemini-1.5-pro",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3-flash-preview",
+        "gemini-flash-latest",
       ];
     case "groq":
       return [
@@ -164,19 +164,24 @@ export async function fetchAvailableModels(
                 name.includes("tts") ||
                 name.includes("audio") ||
                 name.includes("embed") ||
-                name.includes("imagen") ||
+                name.includes("image") ||
                 name.includes("aqa") ||
-                name.includes("robotics");
+                name.includes("robotics") ||
+                name.includes("live") ||
+                name.includes("computer-use") ||
+                name.includes("gemma") ||
+                name.includes("learnlm");
               return isGen && !isNonText;
             })
-            .map((m) => m.name.replace(/^models\//, ""));
+            .map((m) => m.name.replace(/^models\//, ""))
+            // Only plain gemini text models (skips lyria, omni, transcribe, codenames…)
+            .filter((n) =>
+              /^gemini-(\d+(\.\d+)?-)?(flash-lite|flash|pro)(-latest|-preview(-[\w-]+)?|-\d+)?$/.test(n) &&
+              !n.includes("customtools")
+            );
 
           if (textModels.length > 0) {
-            textModels.sort((a, b) => {
-              const aFlash = a.includes("flash") ? -1 : 1;
-              const bFlash = b.includes("flash") ? -1 : 1;
-              return aFlash - bFlash;
-            });
+            textModels.sort((a, b) => geminiModelRank(a) - geminiModelRank(b));
             cachedProviderModels.gemini = textModels;
             return textModels;
           }
@@ -352,7 +357,7 @@ export async function fetchAvailableModels(
 
 /**
  * Perform AI Complexity & Approach Analysis for a LeetCode submission.
- * Enforces a 30-second timeout with resilient model auto-discovery.
+ * Enforces a 45-second timeout with resilient model auto-discovery.
  */
 export async function analyzeComplexity(
   params: AnalyzeComplexityParams
@@ -374,7 +379,7 @@ export async function analyzeComplexity(
   const userPrompt = `Problem: ${title}\nLanguage: ${language}\n\nSubmitted Solution Code:\n\`\`\`${language}\n${code}\n\`\`\``;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  const timeoutId = setTimeout(() => controller.abort(), 45000);
 
   try {
     let rawResponse: string;
@@ -475,38 +480,16 @@ export async function testAiConnection(
   const cleanKey = apiKey.trim();
   const testPrompt = 'Respond with JSON: {"status":"ok"}';
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 15000);
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
 
   try {
     switch (provider) {
       case "gemini": {
-        const testUrl = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(cleanKey)}`;
-        const persistentGemini = await getPersistentWorkingModel("gemini");
-        let workingModel = persistentGemini || cachedWorkingGeminiModel || rawModel || "gemini-2.0-flash";
-        try {
-          const res = await fetch(testUrl, {
-            method: "GET",
-            headers: {
-              "x-goog-api-key": cleanKey,
-            },
-            signal: controller.signal,
-          });
-          if (!res.ok) {
-            const errData = await res.json().catch(() => ({}));
-            const errMsg =
-              (errData as { error?: { message?: string } })?.error?.message ||
-              `HTTP ${res.status} ${res.statusText}`;
-            throw new Error(`Gemini API Error: ${errMsg}`);
-          }
-        } catch (fetchErr) {
-          if (fetchErr instanceof DOMException && fetchErr.name === "AbortError") throw fetchErr;
-          if (fetchErr instanceof Error && fetchErr.message.includes("Gemini API Error")) throw fetchErr;
-          
-          await callGemini(cleanKey, rawModel, testPrompt, controller.signal);
-        }
-        await setPersistentWorkingModel("gemini", cachedWorkingGeminiModel || workingModel);
+        // Run a real generateContent call — listing models alone does not prove
+        // that any model can actually answer with this key (quota, retired models…).
+        await callGemini(cleanKey, rawModel, testPrompt, controller.signal);
         clearTimeout(timeoutId);
-        return { ok: true, model: cachedWorkingGeminiModel || workingModel };
+        return { ok: true, model: cachedWorkingGeminiModel ?? undefined };
       }
 
       case "groq": {
@@ -583,6 +566,30 @@ export async function testAiConnection(
 
 let cachedWorkingGeminiModel: string | null = null;
 
+/** Lower rank = tried first. Prefers stable flash models over previews/pro. */
+function geminiModelRank(name: string): number {
+  const n = name.toLowerCase();
+  let rank = 50;
+  if (n.includes("flash-lite")) rank = 10; // fast + reliable for this short task
+  else if (n.includes("flash")) rank = 20;
+  else if (n.includes("pro")) rank = 30;
+  if (n.includes("preview") || n.includes("exp")) rank += 5;
+  if (/^gemini-[12]\./.test(n)) rank += 40; // 404 for new users
+  return rank;
+}
+
+const MAX_GEMINI_ATTEMPTS = 6;
+/** One slow/hanging model must not eat the whole analysis budget. */
+const GEMINI_PER_MODEL_TIMEOUT_MS = 15000;
+
+/** Errors where trying another model will not help (bad key, API disabled…). */
+function isFatalGeminiError(status: number, message: string): boolean {
+  if (status === 401) return true;
+  if (status === 400 && /api key not valid|api_key_invalid/i.test(message)) return true;
+  if (status === 403 && !/model/i.test(message)) return true;
+  return false;
+}
+
 async function callGemini(
   apiKey: string,
   model: string,
@@ -590,138 +597,143 @@ async function callGemini(
   signal: AbortSignal
 ): Promise<string> {
   const cleanKey = apiKey.trim();
-  const persistentGemini = await getPersistentWorkingModel("gemini");
+  const storedGemini = await getPersistentWorkingModel("gemini");
+  const persistentGemini = storedGemini && !/^gemini-[12]\./.test(storedGemini) ? storedGemini : undefined;
+
   let requestedModel = (model || "").trim().replace(/^models\//, "");
-  if (
-    !requestedModel ||
-    /\s/.test(requestedModel) ||
-    requestedModel.includes("tts") ||
-    requestedModel.includes("audio")
-  ) {
-    requestedModel = persistentGemini || cachedWorkingGeminiModel || "gemini-2.0-flash";
+  if (/\s/.test(requestedModel) || /tts|audio/.test(requestedModel)) {
+    requestedModel = "";
   }
 
-  let candidateModels: string[] = [
-    persistentGemini,
-    cachedWorkingGeminiModel,
-    requestedModel,
-    ...getDefaultModelsForProvider("gemini"),
-  ].filter((x): x is string => Boolean(x));
+  // Order: user's explicit model → last model that worked → models this key can
+  // actually see (one cheap list call) → static fallbacks.
+  let discovered: string[] = cachedProviderModels.gemini ?? [];
+  if (discovered.length === 0 && !signal.aborted) {
+    try {
+      discovered = await fetchAvailableModels("gemini", cleanKey);
+    } catch {
+      discovered = [];
+    }
+  }
 
-  const uniqueModels = Array.from(new Set(candidateModels.filter(Boolean)));
+  const candidates = Array.from(
+    new Set(
+      [
+        requestedModel,
+        persistentGemini,
+        cachedWorkingGeminiModel,
+        ...discovered,
+        ...getDefaultModelsForProvider("gemini"),
+      ].filter((x): x is string => Boolean(x))
+    )
+  ).slice(0, MAX_GEMINI_ATTEMPTS);
+
   let lastError: Error | null = null;
 
-  for (const m of uniqueModels) {
+  for (const m of candidates) {
     if (signal.aborted) break;
 
-    const apiVersions = ["v1beta", "v1"];
-    for (const apiVer of apiVersions) {
-      if (signal.aborted) break;
+    // Per-model timeout, still cancelled by the overall signal
+    const attempt = new AbortController();
+    const onOuterAbort = () => attempt.abort();
+    signal.addEventListener("abort", onOuterAbort, { once: true });
+    const attemptTimer = setTimeout(() => attempt.abort(), GEMINI_PER_MODEL_TIMEOUT_MS);
 
-      const url = `https://generativelanguage.googleapis.com/${apiVer}/models/${encodeURIComponent(
-        m
-      )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": cleanKey,
-          },
-          body: JSON.stringify({
-            contents: [
-              {
-                role: "user",
-                parts: [{ text: `${SYSTEM_PROMPT}\n\n${userPrompt}` }],
-              },
-            ],
-            generationConfig: {
-              temperature: 0.1,
-            },
-          }),
-          signal,
-        });
-
-        if (!res.ok) {
-          const errorData = await res.json().catch(() => ({}));
-          const message =
-            (errorData as { error?: { message?: string } })?.error?.message ||
-            `HTTP ${res.status} ${res.statusText}`;
-
-          lastError = new Error(`Gemini API (${m} on ${apiVer}): ${message}`);
-
-          if (
-            res.status === 404 ||
-            res.status === 400 ||
-            res.status === 429 ||
-            message.includes("not found") ||
-            message.includes("not supported") ||
-            message.includes("quota") ||
-            message.includes("Quota") ||
-            message.includes("exceeded") ||
-            message.includes("rate")
-          ) {
-            continue;
-          }
-          break;
-        }
-
-        const data = await res.json();
-        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-        if (!text) throw new Error("Empty response from Gemini API");
-        cachedWorkingGeminiModel = m;
-        await setPersistentWorkingModel("gemini", m);
-        return text;
-      } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") throw err;
-        lastError = err instanceof Error ? err : new Error(String(err));
+    try {
+      const text = await geminiGenerate(cleanKey, m, userPrompt, attempt.signal, true);
+      cachedWorkingGeminiModel = m;
+      await setPersistentWorkingModel("gemini", m);
+      return text;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        if (signal.aborted) throw err; // overall timeout
+        lastError = new Error(`Gemini API (${m}): no response within ${GEMINI_PER_MODEL_TIMEOUT_MS / 1000}s`);
+        logger.warn(`[AIClient] ${lastError.message}, trying next model`);
         continue;
       }
-    }
-  }
-
-  // Fallback: try fetching models only if all static candidates failed
-  if (!signal.aborted) {
-    try {
-      const fetched = await fetchAvailableModels("gemini", cleanKey);
-      for (const m of fetched) {
-        if (uniqueModels.includes(m)) continue;
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-          m
-        )}:generateContent?key=${encodeURIComponent(cleanKey)}`;
-        try {
-          const res = await fetch(url, {
-            method: "POST",
-            headers: {
-              "Content-Type": "application/json",
-              "x-goog-api-key": cleanKey,
-            },
-            body: JSON.stringify({
-              contents: [{ role: "user", parts: [{ text: `${SYSTEM_PROMPT}\n\n${userPrompt}` }] }],
-              generationConfig: { temperature: 0.1 },
-            }),
-            signal,
-          });
-          if (res.ok) {
-            const data = await res.json();
-            const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (text) {
-              cachedWorkingGeminiModel = m;
-              await setPersistentWorkingModel("gemini", m);
-              return text;
-            }
-          }
-        } catch {
-          // continue
-        }
+      lastError = err instanceof Error ? err : new Error(String(err));
+      if (err instanceof GeminiHttpError && isFatalGeminiError(err.status, err.message)) {
+        throw lastError;
       }
-    } catch {
-      // continue
+      logger.warn(`[AIClient] Gemini model ${m} failed, trying next: ${lastError.message}`);
+    } finally {
+      clearTimeout(attemptTimer);
+      signal.removeEventListener("abort", onOuterAbort);
     }
   }
 
-  throw lastError || new Error("Failed to execute Gemini API request across candidate models.");
+  throw lastError || new Error("Gemini: no working model found for this API key.");
+}
+
+class GeminiHttpError extends Error {
+  constructor(public status: number, message: string) {
+    super(message);
+  }
+}
+
+async function geminiGenerate(
+  apiKey: string,
+  model: string,
+  userPrompt: string,
+  signal: AbortSignal,
+  jsonMode: boolean
+): Promise<string> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
+    model
+  )}:generateContent`;
+
+  const generationConfig: Record<string, unknown> = { temperature: 0.1 };
+  if (jsonMode) generationConfig.responseMimeType = "application/json";
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": apiKey,
+    },
+    body: JSON.stringify({
+      systemInstruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: "user", parts: [{ text: userPrompt }] }],
+      generationConfig,
+    }),
+    signal,
+  });
+
+  if (!res.ok) {
+    const errorData = await res.json().catch(() => ({}));
+    const message =
+      (errorData as { error?: { message?: string } })?.error?.message ||
+      `HTTP ${res.status} ${res.statusText}`;
+
+    // Some models reject JSON mode / system instructions — retry once plainly
+    if (jsonMode && res.status === 400 && /mime|json|system/i.test(message)) {
+      return geminiGenerate(apiKey, model, userPrompt, signal, false);
+    }
+    throw new GeminiHttpError(res.status, `Gemini API (${model}): ${message}`);
+  }
+
+  const data = (await res.json()) as {
+    candidates?: Array<{
+      content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+      finishReason?: string;
+    }>;
+    promptFeedback?: { blockReason?: string };
+  };
+
+  // Join all non-thought text parts (thinking models can split output)
+  const parts = data.candidates?.[0]?.content?.parts ?? [];
+  const text = parts
+    .filter((p) => !p.thought && typeof p.text === "string")
+    .map((p) => p.text)
+    .join("")
+    .trim();
+
+  if (!text) {
+    const reason =
+      data.promptFeedback?.blockReason || data.candidates?.[0]?.finishReason || "no text";
+    throw new Error(`Empty response from Gemini (${model}): ${reason}`);
+  }
+  return text;
 }
 
 async function callOpenAICompatibleWithFallback(
@@ -954,29 +966,48 @@ async function callAnthropic(
   return text;
 }
 
+function emptyResult(error: string): AIAnalysisResult {
+  return {
+    approach: "",
+    timeComplexity: "",
+    timeReason: "",
+    spaceComplexity: "",
+    spaceReason: "",
+    error,
+  };
+}
+
 function parseAIResponse(rawText: string): AIAnalysisResult {
-  try {
-    let clean = rawText.trim();
-    if (clean.startsWith("```")) {
-      clean = clean.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-    }
-    const parsed = JSON.parse(clean);
-    return {
-      approach: parsed.approach || "",
-      timeComplexity: parsed.timeComplexity || "O(N)",
-      timeReason: parsed.timeReason || "",
-      spaceComplexity: parsed.spaceComplexity || "O(1)",
-      spaceReason: parsed.spaceReason || "",
-    };
-  } catch (_e) {
-    logger.warn("[AIClient] Failed to parse JSON response:", rawText);
-    return {
-      approach: "",
-      timeComplexity: "",
-      timeReason: "",
-      spaceComplexity: "",
-      spaceReason: "",
-      error: "Invalid JSON response received from LLM",
-    };
+  // Models sometimes wrap JSON in ```json fences or add a sentence around it:
+  // take the outermost {...} block.
+  const clean = rawText.trim();
+  const start = clean.indexOf("{");
+  const end = clean.lastIndexOf("}");
+  if (start === -1 || end <= start) {
+    logger.warn("[AIClient] No JSON object in AI response:", rawText);
+    return emptyResult("Invalid JSON response received from LLM");
   }
+
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(clean.slice(start, end + 1));
+  } catch {
+    logger.warn("[AIClient] Failed to parse JSON response:", rawText);
+    return emptyResult("Invalid JSON response received from LLM");
+  }
+
+  const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
+  const result: AIAnalysisResult = {
+    approach: str(parsed.approach),
+    timeComplexity: str(parsed.timeComplexity),
+    timeReason: str(parsed.timeReason),
+    spaceComplexity: str(parsed.spaceComplexity),
+    spaceReason: str(parsed.spaceReason),
+  };
+
+  // Do not invent complexities the model did not give
+  if (!result.timeComplexity || !result.spaceComplexity) {
+    return emptyResult("AI response was missing the time/space complexity");
+  }
+  return result;
 }
