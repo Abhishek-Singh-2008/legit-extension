@@ -2,50 +2,32 @@ import fs from "fs";
 import path from "path";
 import { execSync } from "child_process";
 
+// Packages dist/ into legit-v<version>.zip with manifest.json at the ZIP root.
+// The same file is used for the Chrome Web Store upload and for direct downloads.
+
 const root = process.cwd();
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "manifest.json"), "utf8"));
-const version = manifest.version || "1.0.2";
+const version = manifest.version;
+const zipName = `legit-v${version}.zip`;
+const zipPath = path.join(root, zipName);
+const distDir = path.join(root, "dist");
 
-// 1. Web Store Ready ZIP (dist/* files directly at root of ZIP)
-const webstoreZipName = `legit-chrome-webstore-v${version}.zip`;
-const webstoreZipPath = path.join(root, webstoreZipName);
+console.log("Packaging Chrome Extension...");
 
-// 2. Legit named ZIP
-const legitZipName = `legit-v${version}.zip`;
-const legitZipPath = path.join(root, legitZipName);
-
-// 3. Standard distribution ZIP
-const distZipName = `leetcode-github-sync-v${version}.zip`;
-const distZipPath = path.join(root, distZipName);
-
-console.log("Packaging Chrome Extension for Web Store & Distribution...");
-
-// Ensure fresh build
-if (!fs.existsSync(path.join(root, "dist")) || !fs.existsSync(path.join(root, "dist", "manifest.json"))) {
+// Ensure a build exists
+if (!fs.existsSync(path.join(distDir, "manifest.json"))) {
   console.log("Building project first...");
   execSync("npm run build", { stdio: "inherit" });
 }
 
-// Remove old zips if exist
-if (fs.existsSync(webstoreZipPath)) fs.unlinkSync(webstoreZipPath);
-if (fs.existsSync(legitZipPath)) fs.unlinkSync(legitZipPath);
-if (fs.existsSync(distZipPath)) fs.unlinkSync(distZipPath);
+if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
 
-// Create Chrome Web Store ZIP (Compress-Archive directly on dist/*)
-const psWebstoreCommand = `powershell -Command "Compress-Archive -Path '${path.join(root, "dist")}\\*' -DestinationPath '${webstoreZipPath}' -Force"`;
-execSync(psWebstoreCommand, { stdio: "inherit" });
+// Compress dist contents (not the folder itself) so manifest.json is at the ZIP root
+execSync(
+  `powershell -Command "Compress-Archive -Path '${distDir}\\*' -DestinationPath '${zipPath}' -Force"`,
+  { stdio: "inherit" }
+);
 
-// Create legit-vX.X.X.zip
-const psLegitCommand = `powershell -Command "Compress-Archive -Path '${path.join(root, "dist")}\\*' -DestinationPath '${legitZipPath}' -Force"`;
-execSync(psLegitCommand, { stdio: "inherit" });
-
-// Create General Distribution ZIP
-const psDistCommand = `powershell -Command "Compress-Archive -Path '${path.join(root, "dist")}\\*' -DestinationPath '${distZipPath}' -Force"`;
-execSync(psDistCommand, { stdio: "inherit" });
-
-const legitStats = fs.statSync(legitZipPath);
-console.log(`✓ Final ZIP created: ${legitZipName} (${(legitStats.size / 1024).toFixed(1)} KB)`);
-console.log(`✓ Chrome Web Store ZIP created: ${webstoreZipName}`);
-console.log(`  -> Ready to upload directly at: https://chrome.google.com/webstore/devconsole`);
-
-
+const sizeKb = (fs.statSync(zipPath).size / 1024).toFixed(1);
+console.log(`✓ ZIP created: ${zipName} (${sizeKb} KB)`);
+console.log("  -> Upload it at https://chrome.google.com/webstore/devconsole");

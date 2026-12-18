@@ -174,8 +174,7 @@ legit-extension/
 │   └── icons/                     # Extension icons (16/32/48/128px)
 ├── scripts/
 │   ├── postbuild.mjs              # Post-build asset copy script
-│   ├── create-zip.mjs             # Distribution ZIP packager
-│   └── create-webstore-zip.mjs    # Chrome Web Store ZIP packager
+│   └── create-zip.mjs             # Release ZIP packager (Web Store + downloads)
 └── src/
     ├── ai/
     │   └── ai-client.ts           # Multi-provider AI engine (Gemini, Groq, OpenAI, etc.)
@@ -288,9 +287,9 @@ npm run typecheck
 # 4. Build production extension (outputs to dist/)
 npm run build
 
-# 5. Package distribution ZIPs (Web Store ready)
+# 5. Package the release ZIP (Web Store ready)
 npm run package
-# Outputs: legit-chrome-webstore-v1.0.5.zip & legit-v1.0.5.zip
+# Output: legit-v1.0.5.zip
 ```
 
 ### Loading Unpacked Extension in Chrome (Development Mode)
