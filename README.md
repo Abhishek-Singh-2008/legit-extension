@@ -6,7 +6,7 @@ A privacy-first, multi-user Chrome Extension that automatically synchronizes acc
 ![TypeScript](https://img.shields.io/badge/TypeScript-blue)
 ![Vite](https://img.shields.io/badge/Vite-purple)
 ![License](https://img.shields.io/badge/License-MIT-green)
-[![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-v1.0.4-brightgreen?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ehjenhfhnkojhpljcdohihpjpngfljpo)
+[![Chrome Web Store](https://img.shields.io/badge/Chrome_Web_Store-v1.0.5-brightgreen?logo=googlechrome&logoColor=white)](https://chromewebstore.google.com/detail/ehjenhfhnkojhpljcdohihpjpngfljpo)
 
 > 🚀 **Official Release**: **Legit - LeetCode to GitHub Sync** is publicly available on the [Chrome Web Store](https://chromewebstore.google.com/detail/ehjenhfhnkojhpljcdohihpjpngfljpo). Install it with a single click!
 
