@@ -125,7 +125,10 @@ watchSubmissionResult({
       }
 
       // Topic tags (for section-wise folders) + accurate difficulty
-      const meta = await fetchQuestionMeta(problem.slug);
+      // One retry: without tags the problem would land in "uncategorized/"
+      const meta =
+        (await fetchQuestionMeta(problem.slug)) ??
+        (await new Promise((r) => setTimeout(r, 1000)).then(() => fetchQuestionMeta(problem.slug)));
       if (problem.difficulty === "Unknown" && meta?.difficulty) {
         problem.difficulty = meta.difficulty;
       }

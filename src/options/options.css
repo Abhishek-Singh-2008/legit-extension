@@ -689,6 +689,18 @@ body {
 
 .dash-item__status--success { background: rgba(63, 185, 80, 0.15); color: #3fb950; }
 .dash-item__status--failed { background: rgba(218, 54, 51, 0.15); color: #f85149; }
+.dash-item__status--updated { background: rgba(56, 139, 253, 0.15); color: #58a6ff; }
+.dash-item__retry {
+  margin-left: auto;
+  padding: 2px 10px;
+  font-size: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 139, 253, 0.4);
+  background: rgba(56, 139, 253, 0.12);
+  color: #58a6ff;
+  cursor: pointer;
+}
+.dash-item__retry:disabled { opacity: 0.6; cursor: default; }
 .dash-item__status--duplicate { background: rgba(139, 148, 158, 0.15); color: var(--color-text-muted); }
 .dash-item__status--skipped { background: rgba(139, 148, 158, 0.15); color: var(--color-text-muted); }
 .dash-item__status--auth { background: rgba(210, 153, 34, 0.15); color: #d29922; }

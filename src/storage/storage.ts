@@ -10,12 +10,15 @@ import {
   SyncStats,
 } from "@/types/settings";
 import { logger } from "@/utils/logger";
-import type { LeetCodeProblem } from "@/types/leetcode";
+import { computeSyncStats } from "@/utils/stats";
+import type { LeetCodeProblem, LeetCodeSubmission } from "@/types/leetcode";
 
 // ── Storage Keys ──────────────────────────────────────────────────────────────
 const SETTINGS_KEY = "extensionSettings";
 const CURRENT_PROBLEM_KEY = "currentProblem";
 const HISTORY_KEY = "syncHistory";
+const PENDING_RETRY_KEY = "pendingRetries";
+const MAX_PENDING_RETRIES = 20;
 const MAX_HASHES = 100; // keep last N submission hashes
 const MAX_HISTORY_RECORDS = 200; // keep last N sync history records
 
@@ -240,7 +243,9 @@ async function _addSyncHistoryRecordInternal(
     }
 
     // 3. Near-simultaneous events for the same problem/language/status (< 15 seconds)
-    if (timeDiffMs < 15000) {
+    //    — only when they are not about two DIFFERENT files (e.g. two approaches)
+    const differentFiles = Boolean(entry.filePath && rec.filePath && entry.filePath !== rec.filePath);
+    if (timeDiffMs < 15000 && !differentFiles) {
       return true;
     }
 
@@ -287,7 +292,7 @@ export async function addSyncHistoryRecord(
  * Preserves extension settings, auth, and repo configuration.
  */
 export async function clearSyncHistory(): Promise<void> {
-  await chrome.storage.local.set({ [HISTORY_KEY]: [] });
+  await chrome.storage.local.set({ [HISTORY_KEY]: [], [PENDING_RETRY_KEY]: {} });
   await saveSettings({ recentSubmissionHashes: [], lastSync: undefined });
   logger.info("[History] Sync history and deduplication cache cleared.");
 }
@@ -296,54 +301,72 @@ export async function clearSyncHistory(): Promise<void> {
  * Calculates aggregate sync statistics across stored history.
  */
 export async function loadSyncStats(): Promise<SyncStats> {
+  return computeSyncStats(await loadSyncHistory());
+}
+
+/** Patch one history record in place (serialized with other history writes). */
+export async function updateSyncHistoryRecord(
+  id: string,
+  patch: Partial<Omit<SyncHistoryRecord, "id">>
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    historyWriteLock = historyWriteLock
+      .then(async () => {
+        const history = await loadSyncHistory();
+        const idx = history.findIndex((r) => r.id === id);
+        if (idx === -1) return;
+        history[idx] = { ...history[idx], ...patch };
+        await chrome.storage.local.set({ [HISTORY_KEY]: history });
+      })
+      .then(resolve)
+      .catch(reject);
+  });
+}
+
+/**
+ * Find the most recent record that already represents this file on GitHub
+ * (success / updated / duplicate) — used to avoid piling up "duplicate" rows
+ * when the same solution is detected again.
+ */
+export async function findSyncedRecordForFile(
+  filePath: string
+): Promise<SyncHistoryRecord | undefined> {
   const history = await loadSyncHistory();
+  return history.find(
+    (r) =>
+      r.filePath === filePath &&
+      (r.status === "success" || r.status === "updated" || r.status === "duplicate")
+  );
+}
 
-  const stats: SyncStats = {
-    total: history.length,
-    success: 0,
-    failed: 0,
-    duplicate: 0,
-    skipped: 0,
-    authFailed: 0,
-    byDifficulty: {
-      Easy: 0,
-      Medium: 0,
-      Hard: 0,
-    },
-    byLanguage: {},
-    lastSyncTimestamp: history[0]?.timestamp,
-  };
+// ── Pending Retries ──────────────────────────────────────────────────────────
+// A failed sync keeps its submission (code included) so the user can retry it
+// from the dashboard without resubmitting on LeetCode. Stored locally only.
 
-  for (const item of history) {
-    switch (item.status) {
-      case "success":
-        stats.success++;
-        break;
-      case "failed":
-        stats.failed++;
-        break;
-      case "duplicate":
-        stats.duplicate++;
-        break;
-      case "skipped":
-        stats.skipped++;
-        break;
-      case "auth":
-        stats.authFailed++;
-        break;
-    }
+type PendingRetries = Record<string, LeetCodeSubmission>;
 
-    if (item.difficulty && item.difficulty in stats.byDifficulty) {
-      stats.byDifficulty[item.difficulty as "Easy" | "Medium" | "Hard"]++;
-    }
-
-    if (item.language) {
-      const lang = item.language;
-      stats.byLanguage[lang] = (stats.byLanguage[lang] ?? 0) + 1;
-    }
+export async function savePendingRetry(historyId: string, submission: LeetCodeSubmission): Promise<void> {
+  const res = await chrome.storage.local.get(PENDING_RETRY_KEY);
+  const pending = (res[PENDING_RETRY_KEY] as PendingRetries | undefined) ?? {};
+  pending[historyId] = submission;
+  const ids = Object.keys(pending);
+  // keep only the newest MAX_PENDING_RETRIES (ids start with a timestamp)
+  for (const old of ids.sort().slice(0, Math.max(0, ids.length - MAX_PENDING_RETRIES))) {
+    delete pending[old];
   }
+  await chrome.storage.local.set({ [PENDING_RETRY_KEY]: pending });
+}
 
-  return stats;
+export async function loadPendingRetry(historyId: string): Promise<LeetCodeSubmission | null> {
+  const res = await chrome.storage.local.get(PENDING_RETRY_KEY);
+  return ((res[PENDING_RETRY_KEY] as PendingRetries | undefined) ?? {})[historyId] ?? null;
+}
+
+export async function deletePendingRetry(historyId: string): Promise<void> {
+  const res = await chrome.storage.local.get(PENDING_RETRY_KEY);
+  const pending = (res[PENDING_RETRY_KEY] as PendingRetries | undefined) ?? {};
+  delete pending[historyId];
+  await chrome.storage.local.set({ [PENDING_RETRY_KEY]: pending });
 }
 
 // ── Reset ─────────────────────────────────────────────────────────────────────

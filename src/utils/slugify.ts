@@ -69,6 +69,7 @@ export const LANGUAGE_EXTENSIONS: Readonly<Record<string, string>> = {
   elixir: "ex",
   mysql: "sql",
   mssql: "sql",
+  mssqlserver: "sql",
   oraclesql: "sql",
   oracle: "sql",
   postgresql: "sql",

@@ -10,6 +10,7 @@
 
 import { logger } from "@/utils/logger";
 import type { ExtensionSettings, FolderFormat, SyncHistoryRecord, SyncStats, AIProvider } from "@/types/settings";
+import { successRate } from "@/utils/stats";
 import type { ConnectionStatus } from "@/storage/storage";
 import type { GitHubRepository, GitHubBranch } from "@/types/github";
 import { DEFAULT_AI_MODELS } from "@/ai/ai-client";
@@ -135,8 +136,7 @@ async function loadDashboard(): Promise<void> {
 function renderStats(stats: SyncStats): void {
   $("dash-total-syncs").textContent = String(stats.total);
 
-  const rate = stats.total > 0 ? Math.round((stats.success / stats.total) * 100) : 0;
-  $("dash-success-rate").textContent = `${rate}%`;
+  $("dash-success-rate").textContent = `${successRate(stats)}%`;
 
   $("dash-easy-cnt").textContent = String(stats.byDifficulty.Easy);
   $("dash-medium-cnt").textContent = String(stats.byDifficulty.Medium);
@@ -195,6 +195,10 @@ function renderHistoryList(records: SyncHistoryRecord[]): void {
         icon = "✓";
         statusClass = "dash-item__status--success";
         break;
+      case "updated":
+        icon = "↻";
+        statusClass = "dash-item__status--updated";
+        break;
       case "duplicate":
         icon = "○";
         statusClass = "dash-item__status--duplicate";
@@ -236,6 +240,20 @@ function renderHistoryList(records: SyncHistoryRecord[]): void {
       ? `<a href="${escapeHtml(safeCommitUrl)}" target="_blank" rel="noopener noreferrer" class="dash-item__link">View Commit ↗</a>`
       : "";
 
+    const detailBadge =
+      item.status === "updated"
+        ? `<span class="dash-item__lang">${item.changeKind === "cosmetic" ? "comments/formatting" : "same approach"}</span>`
+        : item.status === "success" && item.version && item.version > 1
+          ? `<span class="dash-item__lang">approach ${item.version}</span>`
+          : "";
+
+    const retryBtn =
+      item.retryable && !item.resolved
+        ? `<button class="dash-item__retry" data-retry-id="${escapeHtml(item.id)}">↻ Retry</button>`
+        : item.resolved
+          ? `<span class="dash-item__lang">resolved by retry</span>`
+          : "";
+
     html += `
       <div class="dash-item">
         <div class="dash-item__header">
@@ -247,8 +265,10 @@ function renderHistoryList(records: SyncHistoryRecord[]): void {
         <div class="dash-item__details">
           ${langBadge}
           ${repoInfo}
+          ${detailBadge}
           ${item.filePath ? `<span class="dash-item__path">${escapeHtml(item.filePath)}</span>` : ""}
           ${commitLink}
+          ${retryBtn}
         </div>
         ${item.errorMessage ? `<div class="dash-item__error">${escapeHtml(item.errorMessage)}</div>` : ""}
       </div>
@@ -517,6 +537,22 @@ function bindEvents(): void {
 
   // Save repository config
   $("save-repo-btn").addEventListener("click", handleSaveRepo);
+
+  // Retry a failed sync (event delegation — rows are re-rendered)
+  $("dash-history-list").addEventListener("click", async (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>("[data-retry-id]");
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = "Retrying…";
+    try {
+      const res = await chrome.runtime.sendMessage({ type: "RETRY_SYNC", historyId: btn.dataset.retryId });
+      showSaveStatus(res?.ok ? "Retry succeeded ✓" : `Retry failed: ${res?.error ?? "unknown error"}`);
+    } catch (err) {
+      showSaveStatus("Retry failed ✗");
+      logger.error("Retry failed:", err);
+    }
+    await loadDashboard();
+  });
 
   // Dashboard search & status filter
   $<HTMLInputElement>("dash-search-input").addEventListener("input", applyAndRenderFilteredHistory);

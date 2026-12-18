@@ -55,13 +55,15 @@ export type FolderFormat =
 /**
  * Typed status for each sync attempt — enables rich UI rendering.
  *
- * success   — solution committed to GitHub
+ * success   — a NEW solution file was committed (new problem or new approach)
+ * updated   — an existing solution file was updated in place
+ *             (comment/formatting-only change or same-approach edit)
  * failed    — GitHub API or network error
  * skipped   — autoSync off or other intentional skip
- * duplicate — same code already committed (dedup hash match)
+ * duplicate — identical code already in the repository, nothing written
  * auth      — authentication expired or invalid
  */
-export type SyncStatus = "success" | "failed" | "skipped" | "duplicate" | "auth";
+export type SyncStatus = "success" | "updated" | "failed" | "skipped" | "duplicate" | "auth";
 
 export interface LastSyncRecord {
   title: string;
@@ -85,11 +87,24 @@ export interface SyncHistoryRecord {
   timestamp: string;
   status: SyncStatus;
   errorMessage?: string;
+  /** Approach number: 1 = solution.<ext>, 2 = solution_2.<ext>, … */
+  version?: number;
+  /** For "updated": "cosmetic" (comments/formatting) or "same-approach" */
+  changeKind?: "cosmetic" | "same-approach";
+  /** Failed/auth record whose submission was kept so it can be retried */
+  retryable?: boolean;
+  /** Set on a failed record once a retry of it succeeded */
+  resolved?: boolean;
 }
 
 export interface SyncStats {
   total: number;
+  /** New solution files created */
   success: number;
+  /** Existing solution files updated in place */
+  updated: number;
+  /** Distinct solution files this history has put on GitHub */
+  solutions: number;
   failed: number;
   duplicate: number;
   skipped: number;

@@ -1,6 +1,6 @@
 {
   "name": "leetcode-github-sync",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Chrome Extension: Automatically sync LeetCode accepted solutions to GitHub",
   "type": "module",
   "scripts": {
@@ -9,15 +9,23 @@
     "build:fast": "vite build && node scripts/postbuild.mjs",
     "package": "npm run build && node scripts/create-zip.mjs",
     "typecheck": "tsc --noEmit",
-    "clean": "rimraf dist"
+    "clean": "rimraf dist",
+    "test": "vitest run"
   },
-  "keywords": ["chrome-extension", "leetcode", "github", "sync"],
+  "keywords": [
+    "chrome-extension",
+    "leetcode",
+    "github",
+    "sync"
+  ],
   "author": "",
   "license": "MIT",
   "devDependencies": {
     "@types/chrome": "^0.0.327",
+    "happy-dom": "^15.11.7",
     "typescript": "^5.5.4",
     "vite": "^5.4.2",
-    "vite-plugin-web-extension": "^4.1.2"
+    "vite-plugin-web-extension": "^4.1.2",
+    "vitest": "^2.1.9"
   }
 }
