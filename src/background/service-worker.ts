@@ -14,26 +14,17 @@ import {
   saveRepoConfig,
   loadConnectionStatus,
   loadAuthToken,
-  recordSubmissionHash,
-  updateLastSync,
   loadSyncHistory,
-  addSyncHistoryRecord,
   clearSyncHistory,
   loadSyncStats,
+  loadPendingRetry,
 } from "@/storage/storage";
 import { verifyToken, verifyRepoAccess, GitHubAuthError } from "@/github/github-auth";
 import { requestDeviceCode, pollDeviceToken } from "@/github/github-device-flow";
 import { testAiConnection, fetchAvailableModels } from "@/ai/ai-client";
 import { GitHubApiClientImpl } from "@/github/github-api";
-import { pushSubmissionToGitHub } from "@/github/github-push";
-import { sha256 } from "@/utils/hash";
-import {
-  getErrorMessage,
-  ConfigurationError,
-  AuthExpiredError,
-  NetworkError,
-  GitHubApiError,
-} from "@/utils/errors";
+import { processSubmission } from "@/background/sync-pipeline";
+import { getErrorMessage } from "@/utils/errors";
 import type { LeetCodeProblem } from "@/types/leetcode";
 import type { AIProvider } from "@/types/settings";
 
@@ -58,14 +49,12 @@ export type BackgroundMessage =
   | { type: "GET_SYNC_HISTORY"; limit?: number }
   | { type: "GET_SYNC_STATS" }
   | { type: "CLEAR_SYNC_HISTORY" }
+  | { type: "RETRY_SYNC"; historyId: string }
   | { type: "PING" };
 
 export type BackgroundResponse =
   | { ok: true; data?: unknown }
   | { ok: false; error: string };
-
-// In-flight push tracker to suppress concurrent duplicate push executions
-const inFlightPushes = new Set<string>();
 
 // ── Listener ─────────────────────────────────────────────────────────────────
 
@@ -354,267 +343,17 @@ async function handleMessage(
     // ── Phase 6 / 8 / 9 / 10: GitHub Push Pipeline ────────────────────────────
 
     case "SUBMISSION_ACCEPTED": {
-      const { submission } = message;
-      logger.info(`[LCSync] Submission accepted: ${submission.title} (${submission.language})`);
+      const res = await processSubmission(message.submission);
+      return res.ok ? { ok: true, data: res } : { ok: false, error: res.error ?? "Sync failed" };
+    }
 
-      const repoStr = (settings: import("@/types/settings").ExtensionSettings) =>
-        settings.githubRepoOwner && settings.githubRepoName
-          ? `${settings.githubRepoOwner}/${settings.githubRepoName}`
-          : undefined;
-
-      // ── 0. Guard: Empty code ────────────────────────────────────────────────
-      if (!submission.code || submission.code.trim().length === 0) {
-        const errMsg = "Could not extract your submitted code.";
-        logger.error(`[LCSync] ${errMsg}`);
-        showNotification("Code extraction failed", errMsg);
-        
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status: "failed",
-          errorMessage: errMsg,
-        });
-
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          timestamp: new Date().toISOString(),
-          status: "failed",
-          errorMessage: errMsg,
-        });
-
-        return { ok: false, error: errMsg };
+    case "RETRY_SYNC": {
+      const submission = await loadPendingRetry(message.historyId);
+      if (!submission) {
+        return { ok: false, error: "This attempt can no longer be retried. Submit the solution again on LeetCode." };
       }
-
-      // ── 1. Load settings ────────────────────────────────────────────────────
-      const settings = await loadSettings();
-
-      // ── 2. Guard: token present ─────────────────────────────────────────────
-      const token = await loadAuthToken();
-      if (!token) {
-        const errMsg = "GitHub authentication expired.";
-        logger.warn("[Push] No GitHub token stored — skipping push. Connect in Options.");
-        showNotification(
-          "GitHub authentication expired",
-          "Please reconnect your GitHub account in Settings."
-        );
-
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status: "auth",
-          errorMessage: errMsg,
-        });
-
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          repository: repoStr(settings),
-          branch: settings.githubBranch,
-          timestamp: new Date().toISOString(),
-          status: "auth",
-          errorMessage: errMsg,
-        });
-
-        return { ok: true };
-      }
-
-      // ── 3. Guard: repo configured ───────────────────────────────────────────
-      if (!settings.githubRepoOwner || !settings.githubRepoName || !settings.githubBranch) {
-        const errMsg = "GitHub repository is not configured.";
-        logger.warn("[Push] No repository configured — skipping push.");
-        showNotification(
-          "GitHub repository is not configured",
-          "Open Settings and select a repository."
-        );
-
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status: "failed",
-          errorMessage: errMsg,
-        });
-
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          timestamp: new Date().toISOString(),
-          status: "failed",
-          errorMessage: errMsg,
-        });
-
-        return { ok: true };
-      }
-
-      // ── 4. Guard: autoSync enabled ──────────────────────────────────────────
-      if (!settings.autoSync) {
-        logger.info("[Push] autoSync is disabled — skipping push.");
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status: "skipped",
-          errorMessage: "Auto Sync disabled.",
-        });
-
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          repository: repoStr(settings),
-          branch: settings.githubBranch,
-          timestamp: new Date().toISOString(),
-          status: "skipped",
-          errorMessage: "Auto Sync disabled.",
-        });
-
-        return { ok: true };
-      }
-
-      // ── 5. In-flight Push Guard ─────────────────────────────────────────────
-      const hash = await sha256(`${submission.slug}:${submission.language}:${submission.code.trim()}`);
-
-      // Suppress concurrent in-flight submissions of identical payload
-      if (inFlightPushes.has(hash)) {
-        logger.info(`[Push] In-flight sync already in progress for ${submission.slug} — skipping concurrent duplicate.`);
-        return { ok: true };
-      }
-
-      // ── 6. Push to GitHub ───────────────────────────────────────────────────
-      logger.info(`[LCSync] Starting GitHub sync for ${submission.slug}...`);
-      inFlightPushes.add(hash);
-
-      let pushResult;
-      try {
-        pushResult = await pushSubmissionToGitHub(submission, token, settings);
-      } catch (err) {
-        const msg = getErrorMessage(err);
-
-        let status: import("@/types/settings").SyncStatus = "failed";
-        let notifyTitle = "GitHub sync failed";
-        let notifyMsg = msg;
-
-        if (err instanceof AuthExpiredError) {
-          status = "auth";
-          logger.error("[Push] Authentication expired (401). Clearing credentials.");
-          await clearAuthCredentials();
-          notifyTitle = "GitHub authentication expired";
-          notifyMsg = "Please reconnect your GitHub account in Settings.";
-        } else if (err instanceof ConfigurationError) {
-          logger.error("[Push] Repository configuration error:", msg);
-          notifyTitle = "GitHub repository is unavailable";
-        } else if (err instanceof NetworkError) {
-          logger.error("[Push] Network failure during sync:", msg);
-          notifyMsg = "GitHub sync failed — check your internet connection.";
-        } else if (err instanceof GitHubApiError) {
-          logger.error(`[Push] GitHub API failure (HTTP ${err.statusCode}):`, msg);
-          if (err.statusCode === 404) {
-            notifyTitle = "Repository or branch unavailable";
-          }
-        }
-
-        showNotification(notifyTitle, notifyMsg);
-
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status,
-          errorMessage: msg,
-        });
-
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          repository: repoStr(settings),
-          branch: settings.githubBranch,
-          timestamp: new Date().toISOString(),
-          status,
-          errorMessage: msg,
-        });
-
-        return { ok: false, error: msg };
-      } finally {
-        inFlightPushes.delete(hash);
-      }
-
-      // If push identified this as an exact duplicate in repository
-      if (pushResult.isDuplicate) {
-        await recordSubmissionHash(hash);
-        logger.info(`[Push] Repository already contains identical solution file — skipping push.`);
-        showNotification(
-          "Already synced",
-          `Already synced — ${submission.title}`
-        );
-        await updateLastSync({
-          title: submission.title,
-          slug: submission.slug,
-          timestamp: new Date().toISOString(),
-          status: "duplicate",
-          commitUrl: pushResult.commitUrl,
-        });
-        await addSyncHistoryRecord({
-          title: submission.title,
-          slug: submission.slug,
-          difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-          language: submission.language,
-          repository: repoStr(settings),
-          branch: settings.githubBranch,
-          filePath: pushResult.solutionPath,
-          commitUrl: pushResult.commitUrl,
-          timestamp: new Date().toISOString(),
-          status: "duplicate",
-        });
-        return { ok: true };
-      }
-
-      // ── 7. Record deduplication hash ────────────────────────────────────────
-      await recordSubmissionHash(hash);
-
-      // ── 8. Update last sync record & add to history ─────────────────────────
-      const nowIso = new Date().toISOString();
-
-      await updateLastSync({
-        title: submission.title,
-        slug: submission.slug,
-        timestamp: nowIso,
-        status: "success",
-        commitUrl: pushResult.commitUrl,
-      });
-
-      await addSyncHistoryRecord({
-        title: submission.title,
-        slug: submission.slug,
-        difficulty: submission.difficulty as "Easy" | "Medium" | "Hard",
-        language: submission.language,
-        repository: repoStr(settings),
-        branch: settings.githubBranch,
-        filePath: pushResult.solutionPath,
-        commitUrl: pushResult.commitUrl,
-        timestamp: nowIso,
-        status: "success",
-      });
-
-      // ── 9. Success notification ──────────────────────────────────────────────
-      logger.info(`[LCSync] GitHub sync completed: ${pushResult.commitUrl}`);
-      showNotification(
-        "Synced to GitHub ✓",
-        `✓ ${submission.title} synced to GitHub`
-      );
-
-      return { ok: true };
+      const res = await processSubmission(submission, { retryOf: message.historyId });
+      return res.ok ? { ok: true, data: res } : { ok: false, error: res.error ?? "Retry failed" };
     }
 
     default: {
@@ -622,17 +361,6 @@ async function handleMessage(
       return { ok: false, error: "Unknown message type" };
     }
   }
-}
-
-// ── Helpers ──────────────────────────────────────────────────────────────────
-
-function showNotification(title: string, message: string): void {
-  chrome.notifications.create({
-    type: "basic",
-    iconUrl: "icons/icon128.png",
-    title,
-    message,
-  });
 }
 
 // ── Lifecycle ─────────────────────────────────────────────────────────────────

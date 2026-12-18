@@ -124,9 +124,12 @@ export function watchSubmissionResult(
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   const checkResultDOM = (): void => {
-    // Only evaluate if user is actively submitting OR on a direct submission permalink URL
-    const isSubmissionPage = location.pathname.includes("/submissions/");
-    if (!isSubmitting && !isSubmissionPage) {
+    // Only a Submit action in THIS tab may trigger a sync. Opening, refreshing
+    // or navigating back to a submission page shows an old verdict — syncing
+    // that would re-upload (or overwrite newer code with) an old submission.
+    // LeetCode moves to /submissions/<id>/ after Submit via SPA navigation, so
+    // isSubmitting is still set when the fresh verdict renders there.
+    if (!isSubmitting) {
       return;
     }
 
@@ -149,13 +152,8 @@ export function watchSubmissionResult(
       }
     }
 
-    // Suppress multiple callbacks for the same active submit event
-    if (hasReportedForCurrentSubmit && !isSubmitting) {
-      return;
-    }
-
-    // Prevent duplicate processing of the same result
-    if (submissionKey === lastProcessedKey && !isSubmitting) {
+    // Never report the same verdict element twice
+    if (hasReportedForCurrentSubmit || submissionKey === lastProcessedKey) {
       return;
     }
 
@@ -183,12 +181,6 @@ export function watchSubmissionResult(
     subtree: true,
     characterData: true,
   });
-
-  // Check immediately if directly loaded on a submission page
-  if (location.pathname.includes("/submissions/")) {
-    setTimeout(checkResultDOM, 600);
-    setTimeout(checkResultDOM, 1500);
-  }
 
   // Cleanup
   return () => {
@@ -300,8 +292,11 @@ function verifyAllTestCasesPassed(el: Element, status: SubmissionStatus): boolea
   }
 
   // Search surrounding container for testcase indicators (e.g. "61 / 61 testcases passed")
+  // Start from the PARENT: closest() includes the element itself, and the
+  // status element (data-e2e-locator="submission-result") holds only the word
+  // "Accepted" — the testcase count and timestamp live in its ancestors.
   const container =
-    el.closest('[data-e2e-locator*="result"], [data-layout-path], section, main, div[class*="flex"]') ??
+    el.parentElement?.closest('[data-e2e-locator*="result"], [data-layout-path], section, main, div[class*="flex"]') ??
     el.parentElement?.parentElement ??
     el.parentElement;
 
@@ -327,8 +322,11 @@ function verifyAllTestCasesPassed(el: Element, status: SubmissionStatus): boolea
  * Generate a unique fingerprint for a result element to prevent duplicate triggers.
  */
 function getElementIdentifier(el: Element): string {
+  // Start from the PARENT: closest() includes the element itself, and the
+  // status element (data-e2e-locator="submission-result") holds only the word
+  // "Accepted" — the testcase count and timestamp live in its ancestors.
   const container =
-    el.closest('[data-e2e-locator*="result"], [data-layout-path], section, main, div[class*="flex"]') ??
+    el.parentElement?.closest('[data-e2e-locator*="result"], [data-layout-path], section, main, div[class*="flex"]') ??
     el.parentElement?.parentElement ??
     el.parentElement;
 

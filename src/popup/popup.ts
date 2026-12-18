@@ -9,6 +9,7 @@
 import { logger } from "@/utils/logger";
 import { slugFromUrl, slugToTitle } from "@/utils/slugify";
 import type { ExtensionSettings, SyncHistoryRecord, SyncStats } from "@/types/settings";
+import { computeSyncStats, successRate } from "@/utils/stats";
 import type { LeetCodeProblem } from "@/types/leetcode";
 import type { ConnectionStatus } from "@/storage/storage";
 
@@ -57,33 +58,8 @@ async function loadAndRender(): Promise<void> {
     const historyList = (data.syncHistory as SyncHistoryRecord[] | undefined) ?? [];
     const topHistory = historyList.slice(0, 5);
 
-    // Compute stats directly from history without additional queries
-    const stats: SyncStats = {
-      total: historyList.length,
-      success: 0,
-      failed: 0,
-      duplicate: 0,
-      skipped: 0,
-      authFailed: 0,
-      byDifficulty: { Easy: 0, Medium: 0, Hard: 0 },
-      byLanguage: {},
-      lastSyncTimestamp: historyList[0]?.timestamp,
-    };
-
-    for (const rec of historyList) {
-      if (rec.status === "success") stats.success++;
-      else if (rec.status === "failed") stats.failed++;
-      else if (rec.status === "duplicate") stats.duplicate++;
-      else if (rec.status === "skipped") stats.skipped++;
-      else if (rec.status === "auth") stats.authFailed++;
-
-      if (rec.difficulty && stats.byDifficulty[rec.difficulty] !== undefined) {
-        stats.byDifficulty[rec.difficulty]++;
-      }
-      if (rec.language) {
-        stats.byLanguage[rec.language] = (stats.byLanguage[rec.language] ?? 0) + 1;
-      }
-    }
+    // Same numbers as the dashboard (shared calculation)
+    const stats: SyncStats = computeSyncStats(historyList);
 
     // Instant render from batch storage
     renderConnection(connStatus);
@@ -203,8 +179,7 @@ function renderStats(stats: SyncStats): void {
 
   if (totalEl) totalEl.textContent = String(stats.total);
   if (rateEl) {
-    const rate = stats.total > 0 ? Math.round((stats.success / stats.total) * 100) : 0;
-    rateEl.textContent = `${rate}%`;
+    rateEl.textContent = `${successRate(stats)}%`;
   }
 }
 
@@ -226,6 +201,10 @@ function renderHistory(history: SyncHistoryRecord[]): void {
     switch (item.status) {
       case "success":
         icon = "✓";
+        iconClass = "history-item__icon--success";
+        break;
+      case "updated":
+        icon = "↻";
         iconClass = "history-item__icon--success";
         break;
       case "duplicate":

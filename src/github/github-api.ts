@@ -24,6 +24,19 @@ import { logger } from "@/utils/logger";
 
 const MAX_RETRIES = 3;
 const RETRY_BASE_MS = 1000; // 1s, 3s backoff
+/** A request that hangs longer than this is aborted and reported as a network error. */
+const REQUEST_TIMEOUT_MS = 20000;
+
+export interface RepoTreeEntry {
+  path: string;
+  type: "blob" | "tree" | "commit";
+  sha: string;
+}
+
+/** URL-encode each path segment but keep the slashes. */
+function encodePath(path: string): string {
+  return path.split("/").map(encodeURIComponent).join("/");
+}
 
 // ── Interface ─────────────────────────────────────────────────────────────────
 
@@ -33,6 +46,7 @@ export interface GitHubApiClient {
   getRepository(fullName: string): Promise<GitHubRepository>;
   getBranches(fullName: string): Promise<GitHubBranch[]>;
   getFile(repo: string, path: string, branch: string): Promise<GitHubFileContents | null>;
+  getTree(repo: string, branch: string): Promise<{ entries: RepoTreeEntry[]; truncated: boolean }>;
   createFile(
     repo: string,
     path: string,
@@ -112,7 +126,7 @@ export class GitHubApiClientImpl implements GitHubApiClient {
     try {
       return await this._callWithRetry<GitHubFileContents>(
         "GET",
-        `/repos/${repo}/contents/${path}?ref=${branch}`
+        `/repos/${repo}/contents/${encodePath(path)}?ref=${encodeURIComponent(branch)}`
       );
     } catch (err) {
       // 404 means file does not exist yet — return null for create-or-update logic
@@ -121,6 +135,34 @@ export class GitHubApiClientImpl implements GitHubApiClient {
     }
   }
 
+  /**
+   * Lists every file in the branch (one request). Used to find where a problem
+   * already lives so it is never written to a second folder.
+   * An empty repository (409) is reported as an empty tree.
+   */
+  async getTree(
+    repo: string,
+    branch: string
+  ): Promise<{ entries: RepoTreeEntry[]; truncated: boolean }> {
+    try {
+      const res = await this._callWithRetry<{ tree?: RepoTreeEntry[]; truncated?: boolean }>(
+        "GET",
+        `/repos/${repo}/git/trees/${encodeURIComponent(branch)}?recursive=1`
+      );
+      return { entries: res.tree ?? [], truncated: Boolean(res.truncated) };
+    } catch (err) {
+      if (err instanceof GitHubApiError && err.statusCode === 409) {
+        return { entries: [], truncated: false };
+      }
+      throw err;
+    }
+  }
+
+  /**
+   * Writes are NOT retried here: if a PUT times out after GitHub already
+   * committed it, blindly re-sending would fail (422/409) or commit twice.
+   * The caller re-reads the file and decides (see safePutFile).
+   */
   async createFile(
     repo: string,
     path: string,
@@ -128,9 +170,9 @@ export class GitHubApiClientImpl implements GitHubApiClient {
     message: string,
     branch: string
   ): Promise<GitHubCommitResponse> {
-    return this._callWithRetry<GitHubCommitResponse>(
+    return this._call<GitHubCommitResponse>(
       "PUT",
-      `/repos/${repo}/contents/${path}`,
+      `/repos/${repo}/contents/${encodePath(path)}`,
       { message, content: encodeBase64(content), branch }
     );
   }
@@ -143,9 +185,9 @@ export class GitHubApiClientImpl implements GitHubApiClient {
     sha: string,
     branch: string
   ): Promise<GitHubCommitResponse> {
-    return this._callWithRetry<GitHubCommitResponse>(
+    return this._call<GitHubCommitResponse>(
       "PUT",
-      `/repos/${repo}/contents/${path}`,
+      `/repos/${repo}/contents/${encodePath(path)}`,
       { message, content: encodeBase64(content), sha, branch }
     );
   }
@@ -202,6 +244,8 @@ export class GitHubApiClientImpl implements GitHubApiClient {
   private async _call<T>(method: string, endpoint: string, body?: unknown): Promise<T> {
     const url = `https://api.github.com${endpoint}`;
     let res: Response;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
       res = await fetch(url, {
@@ -213,17 +257,27 @@ export class GitHubApiClientImpl implements GitHubApiClient {
           "Content-Type": "application/json",
         },
         body: body !== undefined ? JSON.stringify(body) : null,
+        signal: controller.signal,
       });
     } catch (fetchErr) {
-      // fetch() itself threw — network offline, DNS failure, etc.
-      const detail = fetchErr instanceof Error ? fetchErr.message : String(fetchErr);
+      // fetch() itself threw — network offline, DNS failure, or our timeout
+      const timedOut = controller.signal.aborted;
+      const detail = timedOut
+        ? `request timed out after ${REQUEST_TIMEOUT_MS / 1000}s`
+        : fetchErr instanceof Error
+          ? fetchErr.message
+          : String(fetchErr);
       throw new NetworkError(detail);
+    } finally {
+      clearTimeout(timer);
     }
 
     if (!res.ok) {
       // Read body for error detail WITHOUT logging raw content
       const bodyText = await res.text().catch(() => "");
-      throw new GitHubApiError(res.status, bodyText);
+      // GitHub signals primary rate limits with 403 + X-RateLimit-Remaining: 0
+      const rateLimited = res.headers?.get?.("x-ratelimit-remaining") === "0";
+      throw new GitHubApiError(res.status, rateLimited ? `rate limit exceeded. ${bodyText}` : bodyText);
     }
 
     return res.json() as Promise<T>;
